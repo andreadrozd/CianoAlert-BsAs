@@ -182,7 +182,7 @@ const PREFIX = 'visor/';
 const COL = { 1: '#2E9A57', 2: '#E8B800', 3: '#E8731A', 4: '#C42B2B' };
 const TINT = { 0: ['#EEF2F4', '#3D4E57'], 1: ['#EAF4EE', '#1B5E36'], 2: ['#FCF5D9', '#5C4800'], 3: ['#FDEEE2', '#7A3A06'], 4: ['#FBEAEA', '#7E1C1C'] };
 const ALERTA = ['Sin dato', 'Riesgo nulo a bajo', 'Riesgo medio', 'Riesgo moderado a alto', 'Riesgo alto'];
-const MAC = { 1: ['#7FE6CF', 'Probable'], 2: ['#00838F', 'Se detectan'] };   // cyan claro verdoso / cyan oscuro
+const MAC_COLOR = '#00838F', MAC_LABEL = 'Presencia';   // macrófitas: capa permanente de presencia (0/1)
 const TEMP = { min: 8, max: 28 };
 // Bandas de productos.tif (orden del script de exportación)
 const PB = ['alerta_s2', 'prob', 'alerta_s3', 'cloro', 'turb', 'mod', 'cell', 'dia_s2', 'dia_s3'];
@@ -226,9 +226,14 @@ function tempColor(v) {
 /* ═════════ Lectura de COG ═════════ */
 let BASE = null, FICHA = {};
 const TIFF = {};
+// Capas PERMANENTES (no cambian por fecha): se leen de una ruta fija del bucket.
+const FIJAS = { macrofitas: BUCKET + PREFIX + 'macrofitas.tif' };
 function cog(name) {
-  if (!TIFF[name]) TIFF[name] = GeoTIFF.fromUrl(BASE + name + '.tif', { allowFullFile: false })
-    .then(async t => ({ tiff: t, img: await t.getImage(0) }));
+  if (!TIFF[name]) {
+    const url = FIJAS[name] || (BASE + name + '.tif');
+    TIFF[name] = GeoTIFF.fromUrl(url, { allowFullFile: false })
+      .then(async t => ({ tiff: t, img: await t.getImage(0) }));
+  }
   return TIFF[name];
 }
 // Valor de un píxel (resolución completa)
@@ -282,11 +287,11 @@ const CogLayer = L.GridLayer.extend({
   }
 });
 const ALC = {}; for (const k in COL) ALC[k] = [...hex(COL[k]), 235];
-const MACC = { 1: [...hex(MAC[1][0]), 235], 2: [...hex(MAC[2][0]), 235] };
+const MAC_RGBA = [...hex(MAC_COLOR), 235];
 const PAINT = {
   alerta: v => ALC[v[0]] || null,
   rgb: v => (v[0] + v[1] + v[2]) ? [v[0], v[1], v[2], 255] : null,
-  macro: v => v[2] > 0 ? (MACC[v[0]] || null) : null,
+  macro: v => v[0] > 0 ? MAC_RGBA : null,
   temp: v => ok(v[0]) ? [...tempColor(v[0]), 200] : null
 };
 
@@ -347,7 +352,7 @@ function renderLegend() {
   const on = k => LAYERS[k] && map.hasLayer(LAYERS[k]);
   if (on('mac')) {
     h += `<div class="ttl">Macrófitas</div>`;
-    h += `<div class="r"><span class="sw" style="background:${MAC[1][0]}"></span>${MAC[1][1]}</div><div class="r"><span class="sw" style="background:${MAC[2][0]}"></span>${MAC[2][1]}</div>`;
+    h += `<div class="r"><span class="sw" style="background:${MAC_COLOR}"></span>${MAC_LABEL}</div>`;
   }
   if (on('s2') || on('s3')) {
     const t = on('s2') && on('s3') ? 'Alerta biovolumen (S2) y ficocianina (S3)' : on('s2') ? 'Alerta biovolumen (S2)' : 'Alerta ficocianina (S3)';
@@ -533,7 +538,7 @@ async function showMuni(m) {
   lags.forEach(async (l, i) => {
     const [lv, mc] = await Promise.all([alertaPunto(l.pts[0][0], l.pts[0][1]), pixel('macrofitas', l.pts[0][0], l.pts[0][1]).catch(() => null)]);
     const dt = document.getElementById('ld' + i), tt = document.getElementById('lt' + i); if (!dt) return;
-    const ics = (lv >= 2 ? FLAG(lv) : '') + (mc && mc[2] > 0 && mc[0] >= 1 ? PLANT() : '');
+    const ics = (lv >= 2 ? FLAG(lv) : '') + (mc && mc[0] > 0 ? PLANT() : '');
     if (lv >= 1) { dt.style.background = COL[lv]; tt.innerHTML = esc(ALERTA[lv]) + (ics ? `<span class="ics">${ics}</span>` : ''); }
     else tt.innerHTML = 'Sin dato en la última imagen (nubes o fuera de cobertura)' + (ics ? `<span class="ics">${ics}</span>` : '');
   });
@@ -558,7 +563,7 @@ async function queryAt(ll, title, sub) {
   const [a2, a3, pr, mac, tp] = await Promise.all([get('alerta'), get('alerta_s3'), get('productos'), get('macrofitas'), get('temperatura')]);
   const P = {}; if (pr) PB.forEach((k, i) => P[k] = pr[i]);
   const lv2 = a2 && a2[0] >= 1 ? a2[0] : 0, lv3 = a3 && a3[0] >= 1 ? a3[0] : 0;
-  const noAgua = !lv2 && !lv3 && !ok(P.cloro) && !(mac && mac[2] > 0);
+  const noAgua = !lv2 && !lv3 && !ok(P.cloro) && !(mac && mac[0] > 0);
   let h = '';
   if (noAgua) h += `<div class="note">No hay datos de agua en este punto en la última imagen. Puede ser tierra firme, nubes o un cuerpo de agua sin imagen limpia en los últimos 15 días.</div>`;
   else {
@@ -573,12 +578,9 @@ async function queryAt(ll, title, sub) {
     h += row('Turbidez', ok(P.turb) ? `${Math.round(P.turb)} NTU` : '', tu ? chip(tu[0], tu[1]) : chip(0, 'Sin dato'));
     h += row('Materia orgánica disuelta', ok(P.mod) ? `Índice ${P.mod.toFixed(2)}` : '', mo ? chip(mo[0], mo[1]) : chip(0, 'Sin dato'));
     h += `<div class="eyebrow">Vegetación</div>`;
-    if (mac && mac[2] > 0) {
-      const n = mac[2], pos = Math.round(mac[1] * n / 100), c = mac[0];
-      const txt = c === 2 ? 'Se detectan' : c === 1 ? 'Probable' : 'No se detectan';
-      const mc = c === 2 ? ['#D2EEF1', '#005A62'] : c === 1 ? ['#DDF7F0', '#0B5E50'] : ['#EEF2F4', '#3D4E57'];
-      h += row('Macrófitas', `${pos} de ${n} fecha${n > 1 ? 's' : ''} con detección (${mac[1]}\u00a0%)`, (c >= 1 ? PLANT() : '') + `<span class="chip" style="background:${mc[0]};color:${mc[1]}">${txt}</span>`);
-    } else h += row('Macrófitas', '', chip(0, 'Sin dato'));
+    if (mac && mac[0] > 0) {
+      h += row('Macrófitas', 'Presencia (capa satelital permanente)', PLANT() + `<span class="chip" style="background:#D2EEF1;color:#005A62">Se detectan</span>`);
+    } else h += row('Macrófitas', '', chip(0, mac == null ? 'Sin dato' : 'No se detectan'));
   }
   h += `<div class="eyebrow">Temperatura del agua</div>`;
   h += row('Producto ERA-5', FICHA.fecha_era5 ? 'Día ' + fmtISO(FICHA.fecha_era5) : '', tp && ok(tp[0]) ? `${tp[0].toFixed(1)} °C` : 'Sin dato');
